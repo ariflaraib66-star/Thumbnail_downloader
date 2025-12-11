@@ -1,0 +1,325 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>YouTube Thumbnail Downloader (Client-side)</title>
+  <style>
+    :root{
+      --bg:#0f1724; --card:#0b1220; --accent:#ff0057; --muted:#9aa4b2; --glass:rgba(255,255,255,0.03);
+      color-scheme: dark;
+    }
+    html,body{height:100%;margin:0;font-family:Inter,ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,"Helvetica Neue",Arial;}
+    body{
+      background:linear-gradient(180deg,#061022 0%,#071427 50%,#07111a 100%);
+      color: #e6eef8;
+      display:flex;align-items:center;justify-content:center;padding:28px;
+    }
+    .wrap{
+      width:100%;max-width:920px;background:linear-gradient(180deg, rgba(255,255,255,0.02), rgba(255,255,255,0.01));border-radius:12px;padding:20px;box-shadow:0 6px 30px rgba(2,6,23,0.6);
+    }
+    header{display:flex;gap:16px;align-items:center;margin-bottom:12px}
+    header h1{font-size:18px;margin:0}
+    .row{display:flex;gap:12px;align-items:center}
+    .col{display:flex;flex-direction:column;gap:10px}
+    label{font-size:13px;color:var(--muted)}
+    input[type="text"]{
+      width:100%;padding:10px 12px;border-radius:8px;border:1px solid rgba(255,255,255,0.04);background:var(--glass);color:inherit;font-size:14px;
+    }
+    button{
+      background:linear-gradient(90deg,var(--accent),#ff6a8a);border:0;padding:10px 14px;color:white;border-radius:10px;font-weight:600;cursor:pointer;
+      box-shadow:0 6px 18px rgba(255,0,87,0.12);
+    }
+    button.ghost{background:transparent;border:1px solid rgba(255,255,255,0.04);box-shadow:none;color:var(--muted);font-weight:600}
+    .preview{
+      display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px;margin-top:14px;
+    }
+    .thumb{
+      background:linear-gradient(180deg, rgba(255,255,255,0.01), rgba(255,255,255,0.02));
+      border-radius:10px;padding:10px;border:1px solid rgba(255,255,255,0.03);
+      display:flex;flex-direction:column;gap:8px;align-items:stretch;
+    }
+    .thumb img{width:100%;height:140px;object-fit:cover;border-radius:6px;background:#071427}
+    .meta{display:flex;justify-content:space-between;align-items:center;gap:8px}
+    .muted{color:var(--muted);font-size:13px}
+    .small{font-size:12px;color:var(--muted)}
+    .ai-tools{display:flex;gap:8px;align-items:center}
+    canvas{display:none}
+    footer{margin-top:14px;display:flex;justify-content:space-between;align-items:center;color:var(--muted);font-size:13px}
+    .notice{font-size:12px;color:var(--muted)}
+    .copy-btn{background:transparent;border:1px dashed rgba(255,255,255,0.03);padding:6px 8px;border-radius:8px;color:var(--muted);cursor:pointer}
+    @media (max-width:640px){
+      .preview{grid-template-columns:repeat(1,1fr)}
+      header{flex-direction:column;align-items:flex-start;gap:8px}
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap" role="main">
+    <header>
+      <div>
+        <h1>YouTube Thumbnail Downloader — client-side (no external API)</h1>
+        <div class="small">Paste a YouTube URL or video ID, preview available thumbnails, enhance and download — everything runs in your browser.</div>
+      </div>
+    </header>
+
+    <div class="row" style="gap:10px">
+      <div style="flex:1" class="col">
+        <label for="inputUrl">YouTube URL or Video ID</label>
+        <input id="inputUrl" type="text" placeholder="https://youtu.be/dQw4w9WgXcQ or dQw4w9WgXcQ" aria-label="YouTube URL or video ID">
+      </div>
+      <div style="display:flex;flex-direction:column;gap:8px;justify-content:flex-end">
+        <button id="previewBtn">Preview Thumbnails</button>
+        <button class="ghost" id="clearBtn">Clear</button>
+      </div>
+    </div>
+
+    <div style="margin-top:12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <div class="small">Quick example: try video id "dQw4w9WgXcQ" (public thumbnail).</div>
+      <button class="copy-btn" id="pasteDemo">Use Demo ID</button>
+    </div>
+
+    <section id="results" class="preview" aria-live="polite" style="margin-top:16px"></section>
+
+    <canvas id="workCanvas"></canvas>
+
+    <footer>
+      <div class="notice">No YouTube Data API key required — thumbnails are public static images (img.youtube.com) and are fetched directly from the browser.</div>
+      <div class="small">Made with client-side JS · Respect YouTube terms of service</div>
+    </footer>
+  </div>
+
+  <script>
+    // Utility: extract YouTube ID from many URL formats
+    function extractVideoID(input){
+      if(!input) return '';
+      input = input.trim();
+      // If looks like plain id (11 chars, youtube ids are ~11 chars)
+      const plain = /^[a-zA-Z0-9_-]{6,20}$/;
+      if(plain.test(input)) return input;
+      // Try to match common URL forms
+      const patterns = [
+        /v=([a-zA-Z0-9_-]{6,20})/,               // ?v=XXXXXXXX
+        /youtu\.be\/([a-zA-Z0-9_-]{6,20})/,      // youtu.be/XXXXXXXX
+        /\/embed\/([a-zA-Z0-9_-]{6,20})/,        // /embed/XXXXXXXX
+        /\/v\/([a-zA-Z0-9_-]{6,20})/             // /v/XXXXXXXX
+      ];
+      for(const re of patterns){
+        const m = input.match(re);
+        if(m && m[1]) return m[1];
+      }
+      // fallback: remove query params and slashes then take last path segment
+      try{
+        const url = new URL(input);
+        const seg = url.pathname.split('/').filter(Boolean).pop();
+        if(seg && /^[a-zA-Z0-9_-]{6,20}$/.test(seg)) return seg;
+      }catch(e){}
+      return '';
+    }
+
+    // Thumbnail variants we will show (common)
+    const variants = [
+      {key:'maxresdefault.jpg', label:'maxres (highest)'},
+      {key:'sddefault.jpg', label:'sd'},
+      {key:'hqdefault.jpg', label:'hq'},
+      {key:'mqdefault.jpg', label:'mq'},
+      {key:'default.jpg', label:'default (small)'}
+    ];
+
+    const input = document.getElementById('inputUrl');
+    const previewBtn = document.getElementById('previewBtn');
+    const results = document.getElementById('results');
+    const clearBtn = document.getElementById('clearBtn');
+    const pasteDemo = document.getElementById('pasteDemo');
+    const canvas = document.getElementById('workCanvas');
+    const ctx = canvas.getContext && canvas.getContext('2d');
+
+    pasteDemo.addEventListener('click', ()=> input.value = 'dQw4w9WgXcQ');
+
+    clearBtn.addEventListener('click', ()=>{
+      input.value = '';
+      results.innerHTML = '';
+    });
+
+    previewBtn.addEventListener('click', async ()=>{
+      results.innerHTML = '';
+      const id = extractVideoID(input.value);
+      if(!id){
+        results.innerHTML = '<div class="small muted" style="padding:8px">Could not extract a video id. Please paste a full URL or an id.</div>';
+        return;
+      }
+      // create list of candidate URLs
+      const base = `https://img.youtube.com/vi/${id}/`;
+      for(const v of variants){
+        const url = base + v.key;
+        // create element
+        const el = document.createElement('div');
+        el.className = 'thumb';
+        el.innerHTML = `
+          <img alt="Thumbnail ${v.label}" crossorigin="anonymous" src="${url}" onerror="this.dataset.failed='1';this.src='data:image/svg+xml;utf8,<svg xmlns=%22http://www.w3.org/2000/svg%22 width=%22240%22 height=%22140%22><rect width=%22100%25%22 height=%22100%25%22 fill=%22%23061022%22/></svg>'">
+          <div class="meta">
+            <div>
+              <div style="font-weight:600">${v.label}</div>
+              <div class="muted small">${v.key}</div>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center">
+              <button class="download" data-url="${url}">Download</button>
+              <button class="enhance ghost" data-url="${url}">Enhance (client)</button>
+            </div>
+          </div>
+        `;
+        results.appendChild(el);
+      }
+    });
+
+    // Delegate clicks for download and enhance
+    results.addEventListener('click', async (ev)=>{
+      const dl = ev.target.closest('button.download');
+      const en = ev.target.closest('button.enhance');
+      if(dl){
+        const url = dl.dataset.url;
+        await fetchAndSaveImage(url, null);
+      } else if(en){
+        const url = en.dataset.url;
+        // Ask user for options? keep simple: apply a mild sharpen + contrast
+        const opts = {sharpen:1, contrast:10};
+        await fetchAndSaveImage(url, opts);
+      }
+    });
+
+    // Fetch an image, optionally run simple enhancement in canvas, then trigger download (all client-side)
+    async function fetchAndSaveImage(url, enhanceOpts){
+      try{
+        // fetch as blob to avoid CORS taints when possible
+        const resp = await fetch(url, {mode:'cors',cache:'no-cache'});
+        if(!resp.ok) throw new Error('Image not available: ' + resp.status);
+        const blob = await resp.blob();
+        // If no enhancement requested -> download directly
+        if(!enhanceOpts || !ctx){
+          triggerDownload(blob, filenameFromUrl(url));
+          return;
+        }
+        // draw to canvas
+        const img = await createImageBitmap(blob);
+        // restrict max size to avoid extremely big canvas
+        const maxSide = 3840;
+        let w = img.width, h = img.height;
+        if(Math.max(w,h) > maxSide){
+          const ratio = maxSide / Math.max(w,h);
+          w = Math.round(w * ratio); h = Math.round(h * ratio);
+        }
+        canvas.width = w; canvas.height = h;
+        ctx.clearRect(0,0,w,h);
+        ctx.drawImage(img,0,0,w,h);
+        // apply simple enhancement: unsharp-like convolution + contrast adjust
+        if(enhanceOpts.sharpen){
+          applySharpen(ctx, w, h, enhanceOpts.sharpen);
+        }
+        if(enhanceOpts.contrast){
+          applyContrast(ctx, w, h, enhanceOpts.contrast);
+        }
+        // Optional: add small watermark indicating "Enhanced locally"
+        ctx.fillStyle = 'rgba(0,0,0,0.45)';
+        ctx.fillRect(6, h-30, 170, 22);
+        ctx.fillStyle = 'rgba(255,255,255,0.88)';
+        ctx.font = '12px sans-serif';
+        ctx.fillText('Enhanced locally (no API)', 12, h-14);
+
+        canvas.toBlob(b => {
+          triggerDownload(b, filenameFromUrl(url).replace(/\.(jpg|jpeg|png)$/i, '-enhanced.png'));
+        }, 'image/png', 0.9);
+      }catch(err){
+        alert('Error fetching image: ' + err.message);
+      }
+    }
+
+    function filenameFromUrl(u){
+      try{
+        const p = new URL(u).pathname.split('/').pop();
+        return (p || 'thumbnail.jpg');
+      }catch(e){
+        return 'thumbnail.jpg';
+      }
+    }
+
+    function triggerDownload(blob, filename){
+      const a = document.createElement('a');
+      const obj = URL.createObjectURL(blob);
+      a.href = obj;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(()=> URL.revokeObjectURL(obj), 5000);
+    }
+
+    // Very simple sharpen convolution
+    function applySharpen(ctx, w, h, intensity = 1){
+      try{
+        const imageData = ctx.getImageData(0,0,w,h);
+        const data = imageData.data;
+        // 3x3 sharpen kernel scaled by intensity
+        const k = [
+          0, -1*intensity, 0,
+          -1*intensity, 1 + 4*intensity, -1*intensity,
+          0, -1*intensity, 0
+        ];
+        const side = 3;
+        const half = Math.floor(side/2);
+        const out = new Uint8ClampedArray(data.length);
+        for(let y=0;y<h;y++){
+          for(let x=0;x<w;x++){
+            let r=0,g=0,b=0,a=0;
+            for(let ky=0;ky<side;ky++){
+              for(let kx=0;kx<side;kx++){
+                const yy = Math.min(h-1, Math.max(0, y + ky - half));
+                const xx = Math.min(w-1, Math.max(0, x + kx - half));
+                const idx = (yy * w + xx) * 4;
+                const kval = k[ky*side + kx];
+                r += data[idx] * kval;
+                g += data[idx+1] * kval;
+                b += data[idx+2] * kval;
+                a += data[idx+3] * kval;
+              }
+            }
+            const i = (y*w + x) * 4;
+            out[i]   = clamp(r);
+            out[i+1] = clamp(g);
+            out[i+2] = clamp(b);
+            out[i+3] = clamp(a||data[i+3]);
+          }
+        }
+        imageData.data.set(out);
+        ctx.putImageData(imageData,0,0);
+      }catch(e){
+        console.warn('Sharpen failed', e);
+      }
+    }
+
+    function clamp(v){ return Math.max(0, Math.min(255, Math.round(v))); }
+
+    // Simple contrast adjustment by mapping pixel values around 128
+    function applyContrast(ctx, w, h, amount = 10){
+      try{
+        const imageData = ctx.getImageData(0,0,w,h);
+        const data = imageData.data;
+        const factor = (259 * (amount + 255)) / (255 * (259 - amount));
+        for(let i=0;i<data.length;i+=4){
+          data[i]   = clamp(factor * (data[i] - 128) + 128);
+          data[i+1] = clamp(factor * (data[i+1] - 128) + 128);
+          data[i+2] = clamp(factor * (data[i+2] - 128) + 128);
+        }
+        ctx.putImageData(imageData,0,0);
+      }catch(e){
+        console.warn('Contrast failed', e);
+      }
+    }
+
+    // Informative: keyboard shortcut Enter triggers preview
+    input.addEventListener('keydown', (e)=>{ if(e.key === 'Enter') previewBtn.click(); });
+
+    // Accessibility improvement: allow paste of youtube link with Ctrl+V in the pasteDemo
+    // End of script
+  </script>
+</body>
+</html>
